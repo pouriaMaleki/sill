@@ -1,41 +1,58 @@
 import CoreGraphics
 
 /// The key row of a phone held upright (row 3 of PhonePortraitLayout; KeyRow's `.phone` set in
-/// PortraitStreamScreen.swift) and its switch, Arrow Keys (issue #287, PR #315 by oyyblin).
+/// PortraitStreamScreen.swift) and its switches, Arrow Keys (issue #287, PR #315 by oyyblin) and the
+/// developer cluster.
 ///
-/// - Off, the default (`arrowKeysDefault`): the six caps that name a key, esc, tab, ctrl, opt, cmd and
-///   shift, equal across the row (`PhonePortraitLayout.caps`), as in the phone layout Noah approved on
-///   2026-09-27, which left the arrows to a hardware keyboard.
-/// - On (Settings › This iPhone › Keys › Arrow Keys): the four arrows after shift, ← ↓ ↑ →, in one row
+/// - Off, the six caps that name a key, esc, tab, ctrl, opt, cmd and shift, equal across the row
+///   (`PhonePortraitLayout.caps`), as in the phone layout Noah approved on 2026-09-27, which left the
+///   arrows to a hardware keyboard.
+/// - Arrow Keys on, the default (`arrowKeysDefault`): the four arrows after shift, ← ↓ ↑ →, in one row
 ///   that scrolls sideways as the window thumbnails above it do (`Strip`). As many caps as fit whole at
 ///   `minCapWidth` or wider show at rest, six at most, and `peek` of the next shows past them, fading out
 ///   at the edge, so the row says there is more; a swipe brings the arrows in beside shift (and cmd,
 ///   where six fit). The row stops with a cap at its leading edge (SwiftUI's view-aligned scrolling).
 ///   VoiceOver's action on every cap takes the row to the arrows, or back from them (`Copy.scrollAction`,
 ///   `voiceOverFocus`), as #293's pages did.
+/// - Developer Keys on, the default (`developerKeysDefault`): the developer cluster's caps after the
+///   arrows, scrolling in the same row.
 ///
 /// Only an iPhone has this row (`offered`): an iPad's key row, a narrow iPad window's and the iPhone Duo's
 /// open ones have the arrows already. The switch is the device's own, never sent to the Mac, and the row's
 /// room is the same 44 pt either way, so nothing else on the screen moves. Pure (CoreGraphics only):
 /// checked with swiftc, against PhonePortraitLayout's row at every width, in Tests/checks/phone-key-row.
 enum PhoneKeyRow {
-    /// Arrow Keys, this device's switch (Settings › This iPhone › Keys): off unless turned on, read by the
+    /// Arrow Keys, this device's switch (Settings › This iPhone › Keys): on unless turned off, read by the
     /// key row and the Settings panel. The device's own preference, never sent.
     static let arrowKeysKey = "Sill.arrowKeys"
-    static let arrowKeysDefault = false
+    static let arrowKeysDefault = true
+    /// The developer cluster (Home, End, punctuation, brackets): on unless turned off, its caps after
+    /// the arrows in the row that scrolls.
+    static let developerKeysKey = "Sill.developerKeys"
+    static let developerKeysDefault = true
 
-    /// The caps that name a key, esc to shift: the whole row with the switch off.
+    /// The caps that name a key, esc to shift: the whole row with the switches off.
     static let named = 6
     /// The arrows the switch adds after them.
     static let arrows = 4
     /// Where the arrows start among the caps: the left arrow, right after shift.
     static var firstArrow: Int { named }
+    /// Where they end: the right arrow. VoiceOver's "Show the arrow keys" scrolls the row to this cap (the
+    /// arrows at its trailing edge), never to the row's last cap, which with Developer Keys on is the
+    /// developer cluster's.
+    static var lastArrow: Int { firstArrow + arrows - 1 }
 
-    /// How many of the key row's caps a phone shows, from the start of its list (esc, tab, ctrl, opt, cmd,
-    /// shift, ←, ↓, ↑, →): the six that name a key, and with Arrow Keys on the four arrows after them.
+    /// The cap VoiceOver's action scrolls to: the right arrow where the arrows exist (the arrows at the
+    /// row's trailing edge), else the row's end (the developer cluster's last cap, with Developer Keys on
+    /// and Arrow Keys off).
+    static func scrollTarget(hasArrows: Bool, count: Int) -> Int { hasArrows ? lastArrow : count - 1 }
+
+    /// How many of the key row's caps a phone shows with the switch on: the six that name a key, and the
+    /// four arrows after them. The developer cluster's caps follow in KeyRow's list, not here.
     static func capCount(arrowKeys: Bool) -> Int { arrowKeys ? named + arrows : named }
 
-    /// Whether the row scrolls (`Strip`): with Arrow Keys on. Off, it is the six equal caps, as before.
+    /// Whether the row scrolls (`Strip`): with Arrow Keys on (and with the developer cluster, which KeyRow
+    /// adds). Off, it is the six equal caps, as before.
     static func scrolls(arrowKeys: Bool) -> Bool { arrowKeys }
 
     /// Whether Settings offers Arrow Keys: where the stream screen draws a phone's arrangement upright (an
@@ -98,7 +115,8 @@ enum PhoneKeyRow {
     }
 
     /// The cap VoiceOver goes to once its action has scrolled the row: from its end back to its start, esc;
-    /// from anywhere short of the end on to it, the left arrow.
+    /// from anywhere short of the end on to it, the cap right after shift — the left arrow where the arrows
+    /// exist, the developer cluster's first cap otherwise.
     static func voiceOverFocus(atEnd: Bool) -> Int { atEnd ? 0 : firstArrow }
 
     /// The words: Settings › This iPhone › Keys, and VoiceOver's action on the row's caps.
@@ -108,10 +126,16 @@ enum PhoneKeyRow {
         static let title = "Arrow Keys"
         /// Under the switch.
         static let footnote = "Adds ← ↓ ↑ → after shift in the key row. Swipe the row to reach them."
+        /// The developer cluster's switch, under Arrow Keys.
+        static let developerTitle = "Developer Keys"
+        static let developerFootnote = "Adds backtick, backslash, brackets, punctuation and Home, End, PgUp, PgDn, Del after the arrows."
         /// VoiceOver's action on every cap of the row that scrolls (#293's): to the arrows, or back from them
-        /// at the row's end.
+        /// at the row's end; where the arrows are off but the developer cluster is on, to that instead.
         static let showArrows = "Show the arrow keys"
         static let showModifiers = "Show the modifier keys"
-        static func scrollAction(atEnd: Bool) -> String { atEnd ? showModifiers : showArrows }
+        static let showDeveloper = "Show the developer keys"
+        static func scrollAction(hasArrows: Bool, atEnd: Bool) -> String {
+            atEnd ? showModifiers : (hasArrows ? showArrows : showDeveloper)
+        }
     }
 }

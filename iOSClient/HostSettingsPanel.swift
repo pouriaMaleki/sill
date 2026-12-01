@@ -68,7 +68,9 @@ struct HostSettingsPanel: View {
     struct FullScreenRow {
         let offered: Bool
         let coversScreen: Bool
+        let hidden: Bool
         let hide: () -> Void
+        let show: () -> Void
     }
 
     @AccessibilityFocusState private var headerFocused: Bool
@@ -83,17 +85,30 @@ struct HostSettingsPanel: View {
     /// picture's input view and the on-screen trackpad as each scroll begins (`ScrollDirection`), never
     /// sent.
     @AppStorage(StreamClient.reverseScrollKey) private var reverseScroll = false
+    /// This device's switch for the trackpad's scroll rail (StreamClient.scrollRailKey): shown unless
+    /// turned off, never sent.
+    @AppStorage(StreamClient.scrollRailKey) private var scrollRailOn = true
+    /// Its speed (StreamClient.scrollRailSpeedKey): a percentage of the rail's base, 100 unless changed.
+    @AppStorage(StreamClient.scrollRailSpeedKey) private var scrollRailSpeed = 100
     /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): off unless turned
     /// on (`PictureInPicturePolicy.defaultOn`), read by PictureInPictureHub, never sent.
     @AppStorage(StreamClient.pictureInPictureKey) private var pictureInPicture = PictureInPicturePolicy.defaultOn
     /// This device's switch for Larger Picture (docs/larger-picture-plan.md): off unless turned on,
     /// read by the stream screen, never sent.
     @AppStorage(StreamClient.largerPictureKey) private var largerPicture = false
-    /// This iPhone's Arrow Keys (#287; PhoneKeyRow.arrowKeysKey): off unless turned on, read by the key row
+    /// This iPhone's Arrow Keys (#287; PhoneKeyRow.arrowKeysKey): on unless turned off, read by the key row
     /// (the four arrows after shift, in a row that scrolls), never sent; offered on an iPhone alone.
     @AppStorage(PhoneKeyRow.arrowKeysKey) private var arrowKeys = PhoneKeyRow.arrowKeysDefault
+    /// This iPhone's Developer Keys (PhoneKeyRow.developerKeysKey): on unless turned off, the punctuation
+    /// and navigation cluster after the arrows, never sent; offered on an iPhone alone.
+    @AppStorage(PhoneKeyRow.developerKeysKey) private var developerKeys = PhoneKeyRow.developerKeysDefault
+    /// This iPhone's Default Zoom (StreamClient.windowScaleKey): the scale a picked window starts at, 1×
+    /// unless changed, 0 for Off (leave the window alone). Never sent.
+    @AppStorage(StreamClient.windowScaleKey) private var defaultWindowScale = TextScale.windowDefault
     /// Shake to Show Controls (full screen, docs/full-screen-plan.md): on unless turned off, never sent.
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
+    /// Full Screen on picking an app (StreamClient.fullScreenOnPickKey): off unless turned on, never sent.
+    @AppStorage(StreamClient.fullScreenOnPickKey) private var fullScreenOnPick = false
     /// Whether the switch is offered here, the stream screen's say (`largerPictureOffered`): only on an
     /// iPhone without a hinge whose picture it makes larger.
     @Environment(\.largerPictureOffered) private var offersLargerPicture
@@ -747,12 +762,12 @@ struct HostSettingsPanel: View {
     @ViewBuilder private var fullScreenRows: some View {
         if let fullScreen {
             Rows {
-                Button(action: fullScreen.hide) {
+                Button(action: { fullScreen.hidden ? fullScreen.show() : fullScreen.hide() }) {
                     HStack(spacing: 10) {
-                        Text(FullScreenPolicy.Copy.rowTitle)
+                        Text(fullScreen.hidden ? FullScreenPolicy.Copy.exitTitle : FullScreenPolicy.Copy.rowTitle)
                             .foregroundStyle(fullScreen.offered ? Palette.accent : Palette.muted)
                         Spacer(minLength: 8)
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        Image(systemName: fullScreen.hidden ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                             .foregroundStyle(fullScreen.offered ? Palette.accent : Palette.muted)
                             .accessibilityHidden(true)
                     }
@@ -761,11 +776,18 @@ struct HostSettingsPanel: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!fullScreen.offered)
-                .accessibilityHint(FullScreenPolicy.Copy.rowHint)
+                .accessibilityHint(fullScreen.hidden ? FullScreenPolicy.Copy.exitHint : FullScreenPolicy.Copy.rowHint)
                 .rowFrame()
             }
             .id(Self.fullScreenRowID)
             Footnote(text: fullScreen.coversScreen ? FullScreenPolicy.Copy.footnote : FullScreenPolicy.Copy.notOffered)
+            Rows {
+                Toggle(isOn: $fullScreenOnPick) {
+                    Text("Full Screen on Picking an App").foregroundStyle(Palette.text)
+                }
+                .rowFrame()
+            }
+            Footnote(text: "Picking an app from the list goes full screen at once.")
             Rows {
                 Toggle(isOn: $shakeShowsControls) {
                     Text(FullScreenPolicy.Copy.shakeTitle).foregroundStyle(Palette.text)
@@ -1032,6 +1054,42 @@ struct HostSettingsPanel: View {
         }
         .id(Self.reverseScrollRowID)
         Footnote(text: Self.reverseScrollFooter(device: device))
+        // The trackpad's scroll rail (StreamClient.scrollRailKey): the right-edge line and its one-finger
+        // scroll, on unless turned off, and how far it scrolls for a stroke.
+        Rows {
+            Toggle(isOn: $scrollRailOn) {
+                Text("Scroll Rail").foregroundStyle(Palette.text)
+            }
+            .rowFrame()
+        }
+        Footnote(text: "A line on the trackpad's right edge; drag a finger along it to scroll where the pointer is.")
+        Rows {
+            AdaptiveRow(title: "Scroll Rail Speed", since: nil) {
+                Picker("Scroll Rail Speed", selection: $scrollRailSpeed) {
+                    ForEach([25, 50, 75, 100, 125, 150, 200], id: \.self) { percent in
+                        Text("\(percent)%").tag(percent)
+                    }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
+        }
+        Footnote(text: "How far the rail scrolls for a stroke, as a share of its usual speed.")
+        // Default Zoom (StreamClient.windowScaleKey): the scale a picked window starts at, 1× unless
+        // changed, Off to leave the window alone.
+        Rows {
+            AdaptiveRow(title: "Default Zoom", since: nil) {
+                Picker("Default Zoom", selection: $defaultWindowScale) {
+                    Text("Off").tag(0.0)
+                    ForEach(TextScale.defaultZooms, id: \.self) { scale in
+                        Text(TextScale.title(at: scale)).tag(scale)
+                    }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
+        }
+        Footnote(text: "The zoom a window starts at when you pick it. Off leaves the window alone.")
         // How long a thumbnail is held before its window's lights show and it can be dragged (issue #113;
         // Noah, 2026-10-29).
         Rows {
@@ -1057,10 +1115,10 @@ struct HostSettingsPanel: View {
         keys
     }
 
-    /// Keys, this device's key row: on an iPhone, Arrow Keys (#287, PhoneKeyRow), off unless turned on, with
-    /// what it does under it (PhoneKeyRow.Copy); nothing on an iPad, whose key row has the arrows. Its own
-    /// group under This iPhone, after the gestures and before Take the Tour, where the key row's other
-    /// switches are to join it. For every Mac: the row is this device's own, and the Mac sees only its keys.
+    /// Keys, this device's key row: on an iPhone, Arrow Keys (#287, PhoneKeyRow) and Developer Keys, both on
+    /// unless turned off, with what each does under it (PhoneKeyRow.Copy); nothing on an iPad, whose key row
+    /// has the arrows. Its own group under This iPhone, after the gestures and before Take the Tour. For every
+    /// Mac: the row is this device's own, and the Mac sees only its keys.
     @ViewBuilder private var keys: some View {
         if PhoneKeyRow.offered(phoneArrangement: DuoLayout.phoneArrangement) {
             Text(PhoneKeyRow.Copy.group)
@@ -1078,6 +1136,13 @@ struct HostSettingsPanel: View {
                 .rowFrame()
             }
             Footnote(text: PhoneKeyRow.Copy.footnote)
+            Rows {
+                Toggle(isOn: $developerKeys) {
+                    Text(PhoneKeyRow.Copy.developerTitle).foregroundStyle(Palette.text)
+                }
+                .rowFrame()
+            }
+            Footnote(text: PhoneKeyRow.Copy.developerFootnote)
         }
     }
 

@@ -210,6 +210,9 @@ struct StreamScreen: View {
     /// been asked to fit (the control shows 1× for it). Up here, like `latched`, so it survives
     /// rotation and both layouts share it.
     @State private var textScale: Double? = nil
+    /// A window has been given its default fit (Settings › Default Zoom) this session; set once, so a
+    /// scale the user chose with Aa is never overridden by a later pick.
+    @State private var scaleDefaulted = false
     /// The Aa slider is unfolded (finger down): the bars fade their other buttons meanwhile.
     @State private var scaleOpen = false
     /// The thumbnail whose traffic-light submenu is open (held for ThumbnailHold's length, 0.5 s unless
@@ -282,6 +285,9 @@ struct StreamScreen: View {
     /// This device's Larger Picture switch (the Settings panel's This iPhone; docs/larger-picture-plan.md).
     /// It acts only while a window streams (`largerPictureNow`).
     @AppStorage(StreamClient.largerPictureKey) private var largerPicture = false
+    /// This device's Full Screen on picking an app (the Settings panel's Full Screen group): off unless
+    /// turned on. On, a window picked from the Apps list hides the interface at once.
+    @AppStorage(StreamClient.fullScreenOnPickKey) private var fullScreenOnPick = false
     /// Larger Picture as it was in effect when the Settings panel opened (`largerPictureNow`), which
     /// the arrangement keeps until the panel closes; nil while it is closed. The panel hangs under row
     /// 1, which the arrangement moves by the picture's growth (157 pt on an 18 Pro Max), so a change
@@ -301,6 +307,24 @@ struct StreamScreen: View {
     /// Whether the controls slide in and out with the left edge as they come and go; off for the moment an
     /// interactive swipe in lands, whose preview has brought them in already.
     @State private var chromeSlides = true
+    /// The landscape full-screen dock's visibility: shown as full screen is entered, hidden after
+    /// `FullScreenPolicy.dockDelay`, and shown again by a swipe, a shake or the pointer at the left edge.
+    @State private var dockShown = false
+    /// The dock's auto-hide, waiting to run.
+    @State private var dockHide: Task<Void, Never>? = nil
+    /// The phone portrait's input pin: while on, the person's keyboard stays up and the key row stays put
+    /// (no auto-hide). The icons still hide by themselves. One tap at the trackpad's corner turns the whole
+    /// input cluster on and off.
+    @State private var inputPinned = false
+    /// Set when the Apps list picks a window with Full Screen on picking an app on, so the hide waits for the
+    /// host to confirm the new source (`client.active`); a pick from anywhere else never sets it.
+    @State private var pickToFullScreen = false
+    /// Its timeout: a pick that never yields a window clears the latch, so a later, unrelated window change
+    /// does not hide the interface for it.
+    @State private var pickToFullScreenTimeout: Task<Void, Never>? = nil
+    /// The layout on screen, stored for the full-screen handlers (which have no GeometryReader): the dock
+    /// is offered only in landscape.
+    @State private var currentDuo: DuoLayout = .outerLandscape
     /// Sill's window covers the screen (FullScreenEdges; FullScreenPolicy.offered): full screen is offered.
     @State private var coversScreen = true
     /// The window's safe area while the controls last showed (its status bar's room included): where the swipe
@@ -407,9 +431,10 @@ struct StreamScreen: View {
                 // Under Settings, which covers all of it, nothing for VoiceOver either (the pane is modal too).
                 .modifier(HiddenUnderSettings(hidden: settingsOpen))
                 // The pointer sprite follows the layout: the trackpad's arrow shows only in the
-                // laptop layout, and a rotation re-renders it at once; the Mac's arrow stays. Full screen
-                // has no trackpad, so none of its arrow either.
-                .onChange(of: DuoLayout.of(geo.size).isPortrait && !hidden, initial: true) { _, portrait in
+                // laptop layout, and a rotation re-renders it at once; the Mac's arrow stays. A phone's
+                // full screen keeps its floating trackpad, so its arrow shows there too; an iPad's halves
+                // have no trackpad full screen, so its arrow goes.
+                .onChange(of: DuoLayout.of(geo.size).isPortrait && (chrome == .shown || DuoLayout.phoneArrangement), initial: true) { _, portrait in
                     client.setPointerLayout(portrait: portrait)
                 }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
@@ -494,6 +519,13 @@ struct StreamScreen: View {
             .onPreferenceChange(TourTargetsKey.self) { tourTargets = $0 }
             .onPreferenceChange(KeyboardToggleFrameKey.self) { keyboardToggleFrame = $0 }
             .onChange(of: layout, initial: true) { _, now in layoutChanged(to: now) }
+            .onChange(of: duo, initial: true) { _, now in
+                currentDuo = now
+                // A turn while full screen: the floating controls start hiding again; a turn off the phone's
+                // portrait leaves the pin behind (the button lives only on the phone's trackpad).
+                if chrome == .hidden, dockShown { scheduleDockHide() }
+                if !now.isPortrait { inputPinned = false }
+            }
             .onChange(of: hiddenRoom.size, initial: true) { _, size in hiddenRoomSize = size }
             // A thumbnail's lights hang from the strip, which Larger Picture's arrangement has none
             // of: when the arrangement changes under them (what streams changed, or a turn), they
@@ -568,7 +600,23 @@ struct StreamScreen: View {
             // Another source, whoever picked it: the whole picture again (a new frame size of the same
             // source keeps the zoom where it is on the pane).
             zoom.reset()
+            // Window mode's default fit (Settings › Default Zoom): the stored scale on the first window
+            // picked while Aa is still untouched; a scale the user has chosen is never overridden. The
+            // first window pick latches either way, so an Off default never re-applies over an Aa set to
+            // Off in between (textScale nil is both "untouched" and "Off").
+            if case .window = source, !scaleDefaulted {
+                scaleDefaulted = true
+                if textScale == nil, let scale = StreamClient.windowScaleDefault { textScale = scale }
+            }
+            // Full Screen on picking an app: hide once the picked window is confirmed as the source. The
+            // drawer closes first, so the hide may start (an open drawer would otherwise refuse it).
             if source != .none { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false } }
+            if case .window = source, pickToFullScreen {
+                pickToFullScreenTimeout?.cancel()
+                pickToFullScreenTimeout = nil
+                pickToFullScreen = false
+                hideChrome(by: "picking an app")
+            }
             // Another source, whoever picked it: the Mac's caret is in another window (#138). A pick or a
             // launch from this device has let go of what was typed already, before it went out.
             overlay.caretMayHaveMoved()
@@ -629,6 +677,10 @@ struct StreamScreen: View {
         .onDisappear {
             tourWait?.cancel()
             tourWait = nil
+            dockHide?.cancel()
+            dockHide = nil
+            pickToFullScreenTimeout?.cancel()
+            pickToFullScreenTimeout = nil
             // Shake to Undo back for the rest of the app, should this screen go while hidden.
             if shakeToUndoTurnedOff {
                 UIApplication.shared.applicationSupportsShakeToEdit = true
@@ -1174,6 +1226,13 @@ struct StreamScreen: View {
     /// The interface is hidden (docs/full-screen-plan.md): the picture alone, in the screen's room.
     private var chromeHidden: Bool { chrome == .hidden }
 
+    /// Whether the current layout draws the floating dock in full screen: landscape's bar, and a phone's
+    /// icons and trackpad. An iPad's upright halves keep the picture alone, as before.
+    private var dockAvailable: Bool { !currentDuo.isPortrait || DuoLayout.phoneArrangement }
+
+    /// Whether the floating dock is offered now: full screen is active and this layout draws it.
+    private var dockOffered: Bool { chrome == .hidden && dockAvailable }
+
     /// Full screen's edges on the window: the swipe in from the left edge and the pointer at the edge while the
     /// interface is hidden (while it shows nothing of full screen's listens), the shake, whether the window
     /// covers the screen, and its safe area.
@@ -1181,10 +1240,10 @@ struct StreamScreen: View {
         FullScreenEdges(
             hidden: chrome != .shown,
             onReveal: { state, travel, speed, width in revealMoved(state, travel: travel, speed: speed, width: width) },
-            onDwell: { showChrome(by: "the pointer at the left edge") },
+            onDwell: { revealControls(by: "the pointer at the left edge") },
             onShake: {
                 if FullScreenPolicy.shakeShows(chrome, switchOn: shakeShowsControls) {
-                    showChrome(by: "a shake")
+                    revealControls(by: "a shake")
                 } else if chrome != .shown {
                     #if DEBUG
                     print("full screen: a shake, and Shake to Show Controls is off: the controls stay hidden")
@@ -1220,7 +1279,15 @@ struct StreamScreen: View {
         var s = fullScreenSituation
         s.somethingOpen = false
         return HostSettingsPanel.FullScreenRow(offered: FullScreenPolicy.hideAllowed(s), coversScreen: coversScreen,
-                                               hide: hideFromSettings)
+                                               hidden: chrome != .shown,
+                                               hide: hideFromSettings,
+                                               show: { showFromSettings() })
+    }
+
+    /// Settings › Full Screen while full screen is active: the pane closes, then the interface comes back.
+    private func showFromSettings() {
+        closeSettings(.fullScreen)
+        afterSettings(.fullScreen) { showChrome(by: "Settings › Full Screen") }
     }
 
     /// The safe area as FullScreenPolicy takes it.
@@ -1276,9 +1343,15 @@ struct StreamScreen: View {
         }
         keyboardBeforeHide = keyboardWasUp ?? keyboardShown
         if keyboardShown { overlay.toggleKeyboard() }
+        inputPinned = false
         chromeSlides = true
         reveal = nil
         withAnimation(chromeMotion) { chrome = chrome.afterHide }
+        // Full screen: the dock shows over the picture, then hides itself.
+        if dockAvailable {
+            withAnimation(chromeMotion) { dockShown = true }
+            scheduleDockHide()
+        }
         applyShakeToUndo()
         client.noteAction()
         if FullScreenPolicy.showsHint(shownBefore: hintsShown, forced: hintForced) {
@@ -1298,6 +1371,10 @@ struct StreamScreen: View {
         guard chrome != .shown else { return }
         hintFade?.cancel()
         hintFade = nil
+        dockHide?.cancel()
+        dockHide = nil
+        dockShown = false
+        inputPinned = false
         withAnimation(chromeMotion) {
             chrome = chrome.afterReveal
             reveal = nil
@@ -1311,6 +1388,58 @@ struct StreamScreen: View {
         #if DEBUG
         print("full screen: shown by \(why)")
         #endif
+    }
+
+    /// The floating controls hide by themselves after `FullScreenPolicy.dockDelay` (a phone's trackpad is
+    /// always up; only its icons and key row hide). A pinned key row does not depend on `dockShown`, so a
+    /// hide here takes the icons and leaves the inputs.
+    private func scheduleDockHide() {
+        dockHide?.cancel()
+        dockHide = nil
+        dockHide = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(FullScreenPolicy.dockDelay))
+            if !Task.isCancelled { withAnimation(chromeMotion) { dockShown = false } }
+        }
+    }
+
+    /// The trackpad's keyboard toggle: one action for the whole input cluster. On, the keyboard comes up and
+    /// stays, and the key row stays with it (no auto-hide); off, the keyboard goes down and the key row goes
+    /// with it. The icons are not pinned. It is the phone portrait's one-tap answer to the
+    /// swipe-then-Keyboard dance the keyboard otherwise needs.
+    private func toggleInputPin() {
+        inputPinned.toggle()
+        if inputPinned {
+            overlay.setKeyboard(shown: true)
+        } else {
+            overlay.setKeyboard(shown: false)
+        }
+        client.noteAction()
+    }
+
+    /// The Apps drawer picked a window: with Full Screen on picking an app on, remember to hide once the host
+    /// confirms the pick (`onChange(of: client.active)`). A pick that never yields a window clears the latch
+    /// after a short wait, so a later, unrelated window change does not hide the interface for it.
+    private func appPickedFromDrawer() {
+        guard fullScreenOnPick else { return }
+        pickToFullScreen = true
+        pickToFullScreenTimeout?.cancel()
+        pickToFullScreenTimeout = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { pickToFullScreen = false }
+        }
+    }
+
+    /// Shows the landscape dock (never leaves full screen) and starts its auto-hide.
+    private func revealDock() {
+        withAnimation(chromeMotion) { dockShown = true }
+        scheduleDockHide()
+        client.noteAction()
+    }
+
+    /// What the person's reveal gestures do: in landscape full screen, show the floating dock and stay full
+    /// screen; elsewhere, bring the whole interface back.
+    private func revealControls(by why: String) {
+        if dockOffered { revealDock() } else { showChrome(by: why) }
     }
 
     /// iOS's Shake to Undo for the app: off only while the interface is hidden and a shake is Sill's
@@ -1356,6 +1485,14 @@ struct StreamScreen: View {
     /// finishes or springs back (EdgeReveal).
     private func revealMoved(_ state: UIGestureRecognizer.State, travel: CGFloat, speed: CGFloat, width: CGFloat) {
         guard chrome != .shown else { return }
+        // Landscape full screen: the swipe reveals the floating dock and stays in full screen.
+        if dockOffered {
+            if state == .ended,
+               EdgeReveal.finishes(translation: Double(travel), velocity: Double(speed), width: Double(width)) {
+                revealDock()
+            }
+            return
+        }
         switch state {
         case .began, .changed:
             reveal = CGFloat(EdgeReveal.progress(translation: Double(travel), width: Double(width)))
@@ -1811,27 +1948,44 @@ struct StreamScreen: View {
     /// first responder, a composition and a coast go on), so its frame animates. `screen`: this layout's size.
     /// `preview`: the swipe in's picture of the shown layout: the bar alone, which carries its own background;
     /// nothing under it, the picture's place (RevealCut.landscape), is drawn.
+    @ViewBuilder
     private func landscape(bar plain: BarMetrics, width: CGFloat, fold: FoldInfo, screen: CGSize, hidden: Bool = false,
                            room: CGRect = .zero, preview: Bool = false) -> some View {
         // The book pose (docs/iphone-duo-plan.md, (a)): nothing on the fold's band; elsewhere as before.
         let (bar, stripWidth) = plain.clearing(fold, width: width)
-        return VStack(spacing: 0) {
-            if !hidden {
-                TopBar(client: client, metrics: bar, stripWidth: stripWidth, drawerOpen: $drawerOpen,
-                       keyboardShown: $keyboardShown,
-                       textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
-                       settingsOpen: settingsOpen,
-                       // Apps, Menus, Aa, Keyboard, Desktop, Settings, and the strip. The Mac's sound has no
-                       // button: Send Audio and Mute are the Settings panel's switches (Noah, 2026-10-27).
-                       menusFit: MacMenuButton.fits(width: width - 2 * bar.padding, buttons: 6, buttonWidth: bar.buttonWidth,
-                                                    gap: bar.gap, thumbWidth: bar.thumbWidth),
-                       toggleKeyboard: { overlay.toggleKeyboard() },
-                       setSettings: { setSettings($0, restoreKeyboard: $1) },
-                       menusOpened: menusOpened, menusClosed: menusClosed)
-                    .transition(chromeTransition)
+        if hidden {
+            // Full screen: the picture at `room` with the dock floating over it. The dock is the same bar,
+            // shown while `dockShown`, over the full-bleed picture, never the picture's place; it hides by
+            // itself and comes back with a swipe, a shake or the pointer, without leaving full screen.
+            ZStack(alignment: .top) {
+                contentArea(screen: screen, hidden: hidden, room: room, preview: preview)
+                if dockShown {
+                    topBar(bar: bar, stripWidth: stripWidth, width: width)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
-            contentArea(screen: screen, hidden: hidden, room: room, preview: preview)
+        } else {
+            VStack(spacing: 0) {
+                topBar(bar: bar, stripWidth: stripWidth, width: width)
+                    .transition(chromeTransition)
+                contentArea(screen: screen, hidden: hidden, room: room, preview: preview)
+            }
         }
+    }
+
+    /// The landscape bar: Apps, Menus, Aa, Keyboard, Desktop, Settings, and the strip. The Mac's sound has no
+    /// button: Send Audio and Mute are the Settings panel's switches (Noah, 2026-10-27).
+    private func topBar(bar: BarMetrics, stripWidth: CGFloat?, width: CGFloat) -> TopBar {
+        TopBar(client: client, metrics: bar, stripWidth: stripWidth, drawerOpen: $drawerOpen,
+               keyboardShown: $keyboardShown,
+               textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
+               settingsOpen: settingsOpen,
+               menusFit: MacMenuButton.fits(width: width - 2 * bar.padding, buttons: 6, buttonWidth: bar.buttonWidth,
+                                            gap: bar.gap, thumbWidth: bar.thumbWidth),
+               toggleKeyboard: { overlay.toggleKeyboard() },
+               setSettings: { setSettings($0, restoreKeyboard: $1) },
+               menusOpened: menusOpened, menusClosed: menusClosed,
+               onPick: { appPickedFromDrawer() })
     }
 
     /// `largerKeyboard`: Larger Picture's keyboard on a phone (see `body`), nil otherwise. `hidden`, `room`,
@@ -1850,9 +2004,11 @@ struct StreamScreen: View {
                              linkLineLines: streamLineLines,
                              largerKeyboard: largerKeyboard,
                              zoom: zoom,
-                             hidden: hidden, room: room, preview: preview,
-                             chromeTransition: chromeTransition,
-                             showChrome: { showChrome(by: "an assistive technology") })
+                             hidden: hidden, room: room, dockShown: dockShown,
+                             inputPinned: inputPinned, toggleInputPin: { toggleInputPin() },
+                             onPickApp: { appPickedFromDrawer() },
+                             preview: preview, chromeTransition: chromeTransition,
+                             showChrome: { revealControls(by: "an assistive technology") })
     }
 
     /// The stream panel's shape: rounded inside its margin, square while full screen.
@@ -1900,7 +2056,7 @@ struct StreamScreen: View {
             .overlay(alignment: .top) { LinkLineView(text: streamLine, lines: streamLineLines) }
             // Full screen: the picture as one element for VoiceOver, Switch Control and Voice Control.
             .overlay { HiddenPictureElement(hidden: hidden, mac: client.macName.isEmpty ? "The Mac" : client.macName,
-                                            show: { showChrome(by: "an assistive technology") }) }
+                                            show: { revealControls(by: "an assistive technology") }) }
             .clipShape(streamShape(hidden))
             .overlay(streamShape(hidden).strokeBorder(Color.white.opacity(hidden ? 0 : 0.09), lineWidth: 1))
             // The panel itself, inside the padding: the size the host fits the Mac window to.
@@ -1920,7 +2076,8 @@ struct StreamScreen: View {
                     .accessibilityHidden(true)
                     .transition(.opacity)
 
-                AppDrawer(client: client, drawerOpen: $drawerOpen)
+                AppDrawer(client: client, drawerOpen: $drawerOpen,
+                          onPick: { appPickedFromDrawer() })
                     .frame(width: 380)
                     .frame(maxHeight: .infinity)
                     .padding(.leading, 22)
@@ -2105,6 +2262,8 @@ private struct TopBar: View {
     /// The Menus pull-down opened and went (see `StreamScreen.menusOpened`).
     let menusOpened: () -> Void
     let menusClosed: () -> Void
+    /// Told once a thumbnail is tapped (StreamScreen's Full Screen on picking an app).
+    var onPick: () -> Void = {}
 
     var body: some View {
         HStack(spacing: metrics.gap) {
@@ -2117,7 +2276,8 @@ private struct TopBar: View {
 
             WindowStrip(client: client, width: metrics.thumbWidth, height: metrics.thumbHeight,
                         radius: metrics.thumbRadius, spacing: metrics.thumbSpacing,
-                        pad: metrics.thumbPad, fade: metrics.thumbFade, menuFor: $windowMenu)
+                        pad: metrics.thumbPad, fade: metrics.thumbFade, menuFor: $windowMenu,
+                        onPick: onPick)
                 .opacity(scaleOpen ? 0.2 : 1)      // the ruler is centred on Aa and reaches over the strip's end
                 .allowsHitTesting(!scaleOpen)
                 .frame(width: stripWidth)
@@ -2500,6 +2660,8 @@ struct WindowStrip: View {
     /// Which thumbnail has its traffic-light submenu open. Owned by the screen root, which draws
     /// the submenu outside this clipped strip.
     @Binding var menuFor: UInt32?
+    /// Told once a thumbnail is tapped (StreamScreen's Full Screen on picking an app).
+    var onPick: () -> Void = {}
 
     /// Press and hold a thumbnail for the hold (ThumbnailHold: 0.5 s unless changed in Settings ›
     /// This iPad or iPhone, 0.2 to 3 s; issue #113, it was a fixed 1.5 s): it starts to wiggle and its traffic
@@ -2548,7 +2710,7 @@ struct WindowStrip: View {
                                     width: width, height: height, radius: radius, badge: badge,
                                     menuOpen: menuFor == window.id,
                                     lifted: lifted == window.id,
-                                    onSelect: { client.select(.window(window.id)) },
+                                    onSelect: { client.select(.window(window.id)); onPick() },
                                     onCommand: { client.command($0, window: window.id) },
                                     onMove: { step in
                                         client.moveWindow(window.id, to: index + step)
@@ -2556,7 +2718,7 @@ struct WindowStrip: View {
                                     })
                         .overlay {
                             HoldDragOverlay(minimumHold: hold,
-                                            onTap: { if menuFor != nil { closeMenu() } else { client.select(.window(window.id)) } },
+                                            onTap: { if menuFor != nil { closeMenu() } else { client.select(.window(window.id)); onPick() } },
                                             onHold: { openMenu(for: window.id) },
                                             onMove: { t in holdMoved(window: window, index: index, count: windows.count, slot: slot, translation: t) },
                                             onEnd: { holdEnded(window: window) })
@@ -2897,6 +3059,8 @@ struct AppDrawer: View {
     /// The search field has the keyboard. Set only by DEBUG `-SillDrawerSearch` (ContentView's
     /// contract); a tap focuses the field as before.
     @FocusState private var searchFocused: Bool
+    /// Told once a window has been picked from here (StreamScreen's Full Screen on picking an app).
+    var onPick: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 6) {
@@ -3074,7 +3238,8 @@ struct AppDrawer: View {
     private func launch(_ bundleID: String) {
         let there = opensThere
         client.launch(bundleID: bundleID)
-        if there { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false } }
+        withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
+        if !there { onPick() }
     }
 
     /// First window of the app, or the next one if this app is already showing. On the Virtual Desktop, the app is sent as
@@ -3092,6 +3257,7 @@ struct AppDrawer: View {
         }
         client.select(.window(target.id))
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
+        onPick()
     }
 }
 

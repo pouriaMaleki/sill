@@ -13,7 +13,7 @@ LOOP = "while whole > 1, Self.capWidth(whole: whole, rowWidth: rowWidth, gap: ga
 CONTENT = "var content: CGFloat { CGFloat(count) * capWidth + CGFloat(max(0, count - 1)) * gap }"
 MUTANTS = [
     # K1 the switch.
-    ("M1 Arrow Keys on by default", "static let arrowKeysDefault = false", "static let arrowKeysDefault = true"),
+    ("M1 Arrow Keys off by default", "static let arrowKeysDefault = true", "static let arrowKeysDefault = false"),
     ("M2 the switch under another key", "static let arrowKeysKey = \"Sill.arrowKeys\"", "static let arrowKeysKey = \"Sill.arrowKey\""),
     ("M3 offered on an iPad", "static func offered(phoneArrangement: Bool) -> Bool { phoneArrangement }",
         "static func offered(phoneArrangement: Bool) -> Bool { true }"),
@@ -67,9 +67,16 @@ MUTANTS = [
         "static func voiceOverFocus(atEnd: Bool) -> Int { atEnd ? 1 : firstArrow }"),
     ("M33 on to the right arrow", "static func voiceOverFocus(atEnd: Bool) -> Int { atEnd ? 0 : firstArrow }",
         "static func voiceOverFocus(atEnd: Bool) -> Int { atEnd ? 0 : firstArrow + arrows - 1 }"),
-    ("M34 the action's words swapped", "static func scrollAction(atEnd: Bool) -> String { atEnd ? showModifiers : showArrows }",
-        "static func scrollAction(atEnd: Bool) -> String { atEnd ? showArrows : showModifiers }"),
+    ("M34 the action's words swapped at the end", "atEnd ? showModifiers : (hasArrows ? showArrows : showDeveloper)",
+        "atEnd ? showArrows : (hasArrows ? showArrows : showDeveloper)"),
+    ("M40 the action's words swapped without the arrows", "atEnd ? showModifiers : (hasArrows ? showArrows : showDeveloper)",
+        "atEnd ? showModifiers : (hasArrows ? showDeveloper : showArrows)"),
+    ("M41 the developer cluster's words changed", "static let showDeveloper = \"Show the developer keys\"", "static let showDeveloper = \"Show developer keys\""),
+    ("M42 the action scrolls to the arrows' place without them", "static func scrollTarget(hasArrows: Bool, count: Int) -> Int { hasArrows ? lastArrow : count - 1 }",
+        "static func scrollTarget(hasArrows: Bool, count: Int) -> Int { hasArrows ? count - 1 : lastArrow }"),
     ("M35 the action's words changed", "static let showArrows = \"Show the arrow keys\"", "static let showArrows = \"Show arrows\""),
+    ("M39 the arrows end a cap short", "static var lastArrow: Int { firstArrow + arrows - 1 }",
+        "static var lastArrow: Int { firstArrow + arrows - 2 }"),
     # K7 the words.
     ("M36 the switch named otherwise", "static let title = \"Arrow Keys\"", "static let title = \"Arrows\""),
     ("M37 the group named otherwise", "static let group = \"Keys\"", "static let group = \"Key Row\""),

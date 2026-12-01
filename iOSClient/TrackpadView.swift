@@ -26,6 +26,12 @@ struct Trackpad: View {
     var verticalSpan: CGFloat? = nil
     /// A three- or four-finger gesture, for the Mac (`StreamClient.sendGesture`). True when it went.
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
+    /// The scroll rail's line and one-finger scroll are on unless turned off (Settings › This iPhone ›
+    /// Scroll Rail). Off, the right edge is the pad again.
+    var railShown = true
+    /// The rail's speed as a factor of its base (half a two-finger scroll): Settings › This iPhone ›
+    /// Scroll Rail Speed, a percentage over 100.
+    var railFactor: CGFloat = 1.0
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
 
@@ -35,7 +41,8 @@ struct Trackpad: View {
             DotGrid().allowsHitTesting(false)
             TrackpadView(send: send, setPointer: setPointer, feed: feed, onFingers: onFingers,
                          latched: latched, onModifiersConsumed: onModifiersConsumed,
-                         verticalSpan: verticalSpan, sendGesture: sendGesture)
+                         verticalSpan: verticalSpan, sendGesture: sendGesture,
+                         railShown: railShown, railFactor: railFactor)
             VStack {
                 Spacer(minLength: 0)
                 Text("Drag to move the pointer. Tap to click, two fingers to scroll.")
@@ -45,6 +52,17 @@ struct Trackpad: View {
             }
             .padding(18)
             .allowsHitTesting(false)
+            // The scroll rail on the right edge: drag a finger along it to scroll at half speed.
+            if railShown {
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(width: 3)
+                    .frame(maxHeight: .infinity)
+                    .padding(.vertical, 26)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 12.5)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(shape)
@@ -85,6 +103,9 @@ struct TrackpadView: UIViewRepresentable {
     let onModifiersConsumed: () -> Void
     var verticalSpan: CGFloat? = nil
     var sendGesture: (TrackpadGestures.Gesture, Int) -> Bool = { _, _ in false }
+    /// The scroll rail is on (its line and its one-finger scroll); off, the right edge is the pad again.
+    var railShown = true
+    var railFactor: CGFloat = 1.0
 
     func makeUIView(context: Context) -> TrackpadSurface {
         let view = TrackpadSurface(frame: .zero)
@@ -93,6 +114,8 @@ struct TrackpadView: UIViewRepresentable {
         view.setPointer = setPointer
         view.feed = feed
         view.onFingers = onFingers
+        view.railShown = railShown
+        view.railFactor = railFactor
         return view
     }
 
@@ -104,6 +127,8 @@ struct TrackpadView: UIViewRepresentable {
         uiView.latchedModifiers = latched
         uiView.verticalSpan = verticalSpan
         uiView.sendGesture = sendGesture
+        uiView.railShown = railShown
+        uiView.railFactor = railFactor
         // Called from a gesture callback, never from inside a SwiftUI update, so the binding write
         // it performs needs no hop to the next runloop turn.
         uiView.onModifiersConsumed = onModifiersConsumed
@@ -133,6 +158,11 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     var verticalSpan: CGFloat?
     /// `verticalSpan`, or the pad's height.
     private var ySpan: CGFloat { verticalSpan.flatMap { $0 > 0 ? $0 : nil } ?? bounds.height }
+    /// Whether the scroll rail is on: its line and its one-finger scroll. Off, the right edge takes the
+    /// pad's own gestures again (Settings › This iPhone › Scroll Rail).
+    var railShown = true
+    /// The scroll rail's speed as a factor of its base (half a two-finger scroll).
+    var railFactor: CGFloat = 1.0
     /// A three- or four-finger gesture the pad decided, for the Mac (`StreamClient.sendGesture`,
     /// which checks this device's switch and the Mac's `gestures`, and shows the Desktop first while
     /// a window streams). True when it went, which the light tick follows.
@@ -164,6 +194,17 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     // One-finger pointer motion: the tracker, from touch-down.
 
     private let tracker = FingerTracker(target: nil, action: nil)
+    /// The one- and two-finger recognizers, as properties so the touch gate can name them.
+    private let pan = UIPanGestureRecognizer()
+    private let tap = UITapGestureRecognizer()
+    private let twoFingerTap = UITapGestureRecognizer()
+    private let longPress = UILongPressGestureRecognizer()
+    /// The scroll rail on the right edge: a one-finger pan that scrolls at half speed.
+    private let railPan = UIPanGestureRecognizer()
+    /// The rail's width, from the pad's right edge.
+    static let railWidth: CGFloat = 28
+    /// The rail pan's last translation, for its delta.
+    private var railLastTranslation: CGPoint = .zero
     /// How far a finger travels from where it landed before the pointer starts to follow. Small
     /// enough to feel instant, big enough that a clean tap clicks without nudging the pointer
     /// first. Past it the whole distance from touch-down counts, so no travel is lost to it.
@@ -223,30 +264,39 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         // Two fingers scroll. The pan moves the pointer with one finger only when the tracker is
         // not driving, typically after a scroll when one finger of the two lifts and the other
         // carries on, as it can on a Mac.
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan))
+        pan.addTarget(self, action: #selector(handlePan))
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 2
         pan.delegate = self
         addGestureRecognizer(pan)
 
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        tap.addTarget(self, action: #selector(handleTap))
         tap.numberOfTapsRequired = 1
         tap.numberOfTouchesRequired = 1
+        tap.delegate = self
         addGestureRecognizer(tap)
 
-        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
+        twoFingerTap.addTarget(self, action: #selector(handleTwoFingerTap))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
+        twoFingerTap.delegate = self
         addGestureRecognizer(twoFingerTap)
 
         // Press and hold, then drag: the left button goes down and stays down, so a window or a
         // selection can be dragged from the pad. It has to run alongside the tracker, which is what
         // actually moves the pointer while the button is held.
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
+        longPress.addTarget(self, action: #selector(handleLongPress))
         longPress.minimumPressDuration = 0.45
         longPress.numberOfTouchesRequired = 1
         longPress.delegate = self
         addGestureRecognizer(longPress)
+
+        // The scroll rail on the right edge: a one-finger pan that scrolls at half speed.
+        railPan.addTarget(self, action: #selector(handleRailPan))
+        railPan.minimumNumberOfTouches = 1
+        railPan.maximumNumberOfTouches = 1
+        railPan.delegate = self
+        addGestureRecognizer(railPan)
 
         // Only counts: it never recognizes, takes no touch from anyone and delays nothing.
         fingerCounter.onCount = { [weak self] n in self?.onFingers(n) }
@@ -266,6 +316,18 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    /// The right edge is the scroll rail: its pan alone takes a finger that lands there, and the
+    /// one-finger pointer recognizers leave it alone. The observers (the counter, the stroke observer)
+    /// still see every touch. Off (`railShown` false), the rail's pan takes no touch and the pad's own
+    /// recognizers take every touch, the right edge included.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard railShown else { return g !== railPan }
+        let inRail = touch.location(in: self).x >= bounds.width - Self.railWidth
+        if g === railPan { return inRail }
+        if g === tracker || g === pan || g === tap || g === twoFingerTap || g === longPress { return !inRail }
+        return true
+    }
 
     // MARK: - Pointer
 
@@ -390,6 +452,32 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
             if scrolling { endScroll(momentumVelocity: nil) }
             lastTranslation = .zero
             panTouches = 0
+        }
+    }
+
+    /// The scroll rail: a one-finger drag down the right edge scrolls where the cursor is, as a
+    /// two-finger scroll does, at half its speed. No coast: the rail is a controlled, precise scroll.
+    @objc private func handleRailPan(_ gesture: UIPanGestureRecognizer) {
+        guard railShown, !strokes.silent else { return }
+        switch gesture.state {
+        case .began:
+            // Rebase past the pan's ~10 pt of hysteresis, as the pointer pan does, so the first move
+            // is not a jump.
+            railLastTranslation = gesture.translation(in: self)
+            beginScroll()
+        case .changed:
+            let t = gesture.translation(in: self)
+            let dy = t.y - railLastTranslation.y
+            railLastTranslation = t
+            guard dy != 0 else { return }
+            catchUp()
+            send(.scroll(x: cursor.x, y: cursor.y, dx: 0, dy: dy / ySpan / 2 * scrollFactor * railFactor))
+        case .ended:
+            railLastTranslation = .zero
+            if scrolling { endScroll(momentumVelocity: nil) }
+        default:
+            railLastTranslation = .zero
+            if scrolling { endScroll(momentumVelocity: nil) }
         }
     }
 

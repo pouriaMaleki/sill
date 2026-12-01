@@ -19,8 +19,14 @@ import Foundation
 public enum TextScale {
     /// Where the ruler puts "Off": one 0.25 step below the smallest scale.
     public static let off = 0.25
-    /// The scales, 0.5× to 1.5× in 0.25 steps.
+    /// The scales Aa's ruler offers, 0.5× to 1.5× in 0.25 steps.
     public static let scales: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5]
+    /// The scale a window starts at, until Aa is touched (Settings › This iPhone › Default Zoom): 1× unless changed.
+    public static let windowDefault: Double = 1.0
+    /// The Default Zoom setting's choices (Settings › This iPhone): every tenth from 0.5× to 1.5×, finer
+    /// than Aa's detents so a person can pick a default such as 0.6×. The host takes any positive scale,
+    /// so this list is the setting's menu alone, never Aa's ruler (`scales`).
+    public static let defaultZooms: [Double] = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
 
     /// The ruler's detents, left to right: Off first when it is offered.
     public static func detents(offered: Bool) -> [Double] { offered ? [off] + scales : scales }

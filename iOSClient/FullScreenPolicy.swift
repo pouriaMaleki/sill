@@ -398,6 +398,10 @@ enum FullScreenPolicy {
 
     // MARK: The hint
 
+    /// The landscape full-screen dock's stay: shown as full screen is entered or revealed, then hidden by
+    /// itself after this long.
+    static let dockDelay: Double = 3
+
     /// The hint as the interface hides ("Swipe in from the left edge…"): the first `hintTimes` times on this
     /// device (`Sill.fullScreenHints`, a count), and every time with DEBUG `-SillFullScreenHint 1`. VoiceOver
     /// hears it every time, as an announcement.
@@ -487,6 +491,9 @@ enum FullScreenPolicy {
         /// Settings › This iPad › Full Screen.
         static let rowTitle = "Full Screen"
         static let rowHint = "Hides Sill’s controls."
+        /// The same row while full screen is active: it shows the controls back.
+        static let exitTitle = "Exit Full Screen"
+        static let exitHint = "Shows Sill’s controls."
         static let footnote = "Hides Sill’s controls, so only the picture shows. Swipe in from the left edge to bring them back."
         /// Settings › This iPad › Shake to Show Controls, and the line under it.
         static let shakeTitle = "Shake to Show Controls"

@@ -206,7 +206,7 @@ struct TourFeatures: Equatable {
     var virtualDesktop: Bool? = nil
     /// Full Screen can hide the controls here: Sill's window covers the screen (FullScreenPolicy.offered).
     var fullScreen = true
-    /// This iPhone's Arrow Keys (PhoneKeyRow, off unless turned on): nil where it is not offered (an iPad).
+    /// This iPhone's Arrow Keys (PhoneKeyRow, on unless turned off): nil where it is not offered (an iPad).
     var arrowKeys: Bool? = nil
     /// This iPhone's Hide Thumbnails While Typing (PhoneKeyboardLift, off unless turned on): nil where it is
     /// not offered (an iPad).
@@ -750,7 +750,7 @@ enum TourPolicy {
                 ? row("hand.draw", [strong(TouchHold.title), plain(": hold the picture a moment, then drag a window or select text.")])
                 : row("hand.draw", [strong(TouchHold.title), plain(", in Settings: hold the picture a moment, then drag a window or select text.")]))
         }
-        // An iPhone's two (#410, #418), both off by default.
+        // An iPhone's two (#410, #418).
         if let on = f.arrowKeys { rows.append(arrowKeysRow(on: on, voiceOver: voiceOver, in: "the key row")) }
         if let on = f.hideThumbnails {
             rows.append(on

@@ -4115,6 +4115,16 @@ final class StreamClient: ObservableObject {
     static let reverseScrollKey = "Sill.reverseScroll"
     static var reverseScrollOn: Bool { UserDefaults.standard.bool(forKey: reverseScrollKey) }
 
+    /// This device's switch for the trackpad's scroll rail (the Settings panel's This iPhone group): shown
+    /// unless turned off. Off, the right-edge line and its one-finger scroll go; the rest of the pad still
+    /// scrolls with two fingers. The device's own preference, never sent to the Mac.
+    static let scrollRailKey = "Sill.scrollRail"
+
+    /// This device's scroll rail speed (the Settings panel's This iPhone group): a percentage of the rail's
+    /// base (half a two-finger scroll), 100 unless changed, held to 0 to 200 by the picker. The device's own
+    /// preference, never sent to the Mac; read as each rail scroll begins (`TrackpadSurface`).
+    static let scrollRailSpeedKey = "Sill.scrollRailSpeed"
+
     /// This device's switch for Hold, Then Drag (the Settings panel's This iPad group; issue #178, PR #292):
     /// `TouchHold.defaultOn` (on, Noah 2026-11-20) unless set, so never set is on and turned off stays off.
     /// On, a finger held on the picture and then moved drags with the left button, and one lifted where it
@@ -4132,6 +4142,22 @@ final class StreamClient: ObservableObject {
     /// the Mac; the stream screen reads it with what streams (`active`): it acts only while a window
     /// does (`PhonePortraitLayout.largerPicture(switchOn:streaming:)`).
     static let largerPictureKey = "Sill.largerPicture"
+
+    /// This device's switch for Full Screen on picking an app (the Settings panel's Full Screen group):
+    /// off unless turned on. On, picking a window from the Apps list hides the interface at once. The
+    /// device's own preference, never sent to the Mac.
+    static let fullScreenOnPickKey = "Sill.fullScreenOnPick"
+
+    /// This device's Default Zoom (the Settings panel's This iPhone group): the scale a picked window
+    /// starts at, `TextScale.windowDefault` (1×) unless changed, nil for Off (leave the window alone).
+    /// The device's own preference, never sent to the Mac; read as each window is picked.
+    static let windowScaleKey = "Sill.defaultWindowScale"
+    static var windowScaleDefault: Double? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: windowScaleKey) != nil else { return TextScale.windowDefault }
+        let value = defaults.double(forKey: windowScaleKey)
+        return value <= 0 ? nil : value
+    }
 
     /// A three- or four-finger gesture a surface decided (TrackpadGestures, StrokeObserver), to the
     /// Mac as kind 28, which turns it into its own shortcut (docs/trackpad-gestures-plan.md §6.3):

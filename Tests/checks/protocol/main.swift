@@ -611,6 +611,12 @@ for offered in [true, false] {
             && detents.dropLast().allSatisfy { TextScale.step(from: TextScale.step(from: $0, up: true, offered: offered), up: false, offered: offered) == $0 })
 }
 check("text scale: the ruler's titles left to right", TextScale.detents(offered: true).map(TextScale.title(at:)) == ["Off", "0.5×", "0.75×", "1×", "1.25×", "1.5×"])
+// The Default Zoom menu (Settings › This iPhone) is finer than the ruler: every tenth, so a person can
+// pick a default such as 0.6×. It shares `title`/`number`, which drop the trailing zeros.
+check("text scale: the Default Zoom menu is every tenth from 0.5× to 1.5×",
+      TextScale.defaultZooms == [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
+        && TextScale.defaultZooms.allSatisfy { $0 >= 0.5 && $0 <= 1.5 }
+        && TextScale.title(at: 0.6) == "0.6×" && TextScale.title(at: 1.1) == "1.1×")
 // Off only where no scale leaves the window alone: not with the Mac's virtual display on, where no
 // scale is 1× (an untouched Aa there reads 1×).
 check("text scale: Off offered with the virtual display off", TextScale.offersOff(virtualDisplay: false))

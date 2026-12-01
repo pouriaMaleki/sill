@@ -13,6 +13,11 @@ enum HIDKey {
     static let leftArrow: UInt16 = 0x50
     static let downArrow: UInt16 = 0x51
     static let upArrow: UInt16 = 0x52
+    static let forwardDelete: UInt16 = 0x4C
+    static let home: UInt16 = 0x4A
+    static let end: UInt16 = 0x4D
+    static let pageUp: UInt16 = 0x4B
+    static let pageDown: UInt16 = 0x4E
 
     /// US-layout character → HID usage. Shortcuts are named by the unshifted key (⌘⇧S is the S
     /// key with two modifiers), so the character is lowercased first. Returns nil for anything
@@ -185,6 +190,16 @@ struct PortraitStreamScreen: View {
     /// pane is the same view hidden or not, so it keeps its input view and its frame animates.
     var hidden = false
     var room: CGRect = .zero
+    /// Full screen's floating dock (the icons and the trackpad over the picture), shown or hidden by
+    /// StreamScreen's auto-hide; a phone draws it, an iPad's halves do not.
+    var dockShown = false
+    /// The input pin (StreamScreen's `inputPinned`): while on, the keyboard, the icons and the key row stay
+    /// up until it is pressed again. Only the phone's full screen has the button.
+    var inputPinned = false
+    /// The pin's tap: turns the whole input cluster on and off (StreamScreen's `toggleInputPin`).
+    var toggleInputPin: () -> Void = {}
+    /// Told once a window has been picked from the Apps drawer (StreamScreen's Full Screen on picking an app).
+    var onPickApp: () -> Void = {}
     /// The swipe in's picture of this layout (StreamScreen's `revealPreview`): the controls with the black they
     /// sit on and nothing of the picture's place (RevealCut.halves, RevealCut.phone), its trackpad only the well,
     /// no viewport and no console lines.
@@ -202,6 +217,10 @@ struct PortraitStreamScreen: View {
     @ObservedObject private var keyboardFrame = KeyboardFrameMonitor.shared
     /// Hide Thumbnails While Typing (PhoneKeyboardLift.switchKey): off unless turned on, never sent.
     @AppStorage(PhoneKeyboardLift.switchKey) private var hideThumbnailsWhileTyping = PhoneKeyboardLift.defaultOn
+    /// The trackpad's scroll rail (StreamClient.scrollRailKey): shown unless turned off, never sent.
+    @AppStorage(StreamClient.scrollRailKey) private var scrollRailOn = true
+    /// Its speed (StreamClient.scrollRailSpeedKey): a percentage of the rail's base, 100 unless changed.
+    @AppStorage(StreamClient.scrollRailSpeedKey) private var scrollRailSpeed = 100
 
     var body: some View {
         GeometryReader { geo in
@@ -480,7 +499,7 @@ struct PortraitStreamScreen: View {
             // The viewport: the picture's pane, or with Larger Picture its whole room (never the pane
             // at the picture's shape, which would hold a window at the shape it has); full screen, the room.
             // Never the lifted room: the Mac resizes nothing for a keyboard.
-            .onChange(of: hidden ? room.size : layout.picture.size, initial: true) { _, size in onPanelSize(size) }
+            .onChange(of: hidden ? dock(layout).picture.size : layout.picture.size, initial: true) { _, size in onPanelSize(size) }
             // A thumbnail's lights hang from the strip: as it tucks away they close, rather than wait unseen.
             .onChange(of: lift.tucked) { _, tucked in if tucked, windowMenu != nil { windowMenu = nil } }
             #if DEBUG
@@ -505,7 +524,7 @@ struct PortraitStreamScreen: View {
         // keyboard up, where PhoneKeyboardLift puts them (the layout's own while nothing needs to move), the
         // picture's frame at its shape in the room left above them.
         let rows: [CGRect] = larger ? [lift.row1, lift.keys, lift.trackpad] : [lift.row1, lift.strip, lift.keys, lift.trackpad]
-        let rects: [CGRect] = [hidden ? room : lift.frame(video: client.videoSize)] + rows
+        let rects: [CGRect] = [hidden ? dock(layout).picture : lift.frame(video: client.videoSize)] + rows
         return ZStack(alignment: .topLeading) {
             // The swipe in's preview draws the rows with the black they sit on and nothing of the picture's place
             // (RevealCut.phone): the black from the bottom of the picture's room down, so the gap above row 1
@@ -539,6 +558,15 @@ struct PortraitStreamScreen: View {
                 }
             }
 
+            // Full screen: the trackpad is always up (the picture is letterboxed above it). The icons
+            // float over the picture while `dockShown`; the key row does too, and stays while the inputs
+            // are pinned (`inputPinned`). Never in the swipe in's preview.
+            if hidden, !preview {
+                portraitPad(layout)
+                if dockShown { portraitIcons(layout) }
+                if dockShown || inputPinned { portraitKeys(layout) }
+            }
+
             // The drawer and its dim follow row 1 when the keyboard lifts it (Apps leaves the keyboard up).
             if drawerOpen, !preview {
                 ForEach(lift.dim.indices, id: \.self) { index in
@@ -551,6 +579,70 @@ struct PortraitStreamScreen: View {
             }
         }
     }
+
+    /// Full screen's always-up trackpad: the software keyboard's footprint at the bottom, over a soft scrim.
+    /// The picture is letterboxed above it (`PhoneDock.picture`), so it never goes behind the pad. The keyboard
+    /// toggle sits at the key row's leading edge, above the pad's top corner.
+    private func portraitPad(_ layout: PhonePortraitLayout) -> some View {
+        let pad = dock(layout).pad
+        return ZStack(alignment: .topLeading) {
+            Color.black.opacity(0.45)
+                .placed(pad.insetBy(dx: -8, dy: -8), in: layout.size)
+                .allowsHitTesting(false)
+            trackpad(verticalSpan: pad.width / PhonePortraitLayout.aspect)
+                .placed(pad, in: layout.size)
+            dockKeyboardToggle(layout)
+        }
+    }
+
+    /// The keyboard toggle that pins the inputs: a keyboard cap fixed at the key row's leading edge, next to
+    /// escape. One tap keeps the keyboard and the key row up (no auto-hide), the next takes them down — one
+    /// action instead of the swipe-then-Keyboard dance. The icons still hide by themselves. It is outside the
+    /// scrolling row, so the caps slide away under their own fade and never over it, and above the pad's top
+    /// edge, so the keyboard, which covers the pad, never hides it.
+    private func dockKeyboardToggle(_ layout: PhonePortraitLayout) -> some View {
+        let rect = dock(layout).toggle
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return Button(action: toggleInputPin) {
+            Image(systemName: "keyboard")
+                .font(.system(size: 20))
+                .foregroundStyle(inputPinned ? Palette.accent : Palette.text)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(shape.fill((inputPinned ? Palette.controlOpen : Palette.control).opacity(0.55)))
+                .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .placed(rect, in: layout.size)
+        .accessibilityLabel(inputPinned ? "Hide the keyboard and keys" : "Keep the keyboard and keys up")
+        .accessibilityAddTraits(inputPinned ? .isSelected : [])
+        .accessibilityShowsLargeContentViewer {
+            Label(inputPinned ? "Hide input" : "Show input", systemImage: "keyboard")
+        }
+    }
+
+    /// Full screen's floating icons: row 1 across the picture's top, shown while `dockShown` (a swipe, a
+    /// shake or the pointer brings them back, and they hide again by themselves). The pin never keeps them.
+    @ViewBuilder
+    private func portraitIcons(_ layout: PhonePortraitLayout) -> some View {
+        phoneRow1(layout, menus: false)
+            .placed(dock(layout).icons, in: layout.size)
+            .transition(.opacity)
+    }
+
+    /// Full screen's key row, to the right of the keyboard toggle, shown while `dockShown` or while the
+    /// inputs are pinned. It scrolls on its own, its caps fading under the row's own edge, never over the
+    /// toggle.
+    private func portraitKeys(_ layout: PhonePortraitLayout) -> some View {
+        keyRow(.phone)
+            .placed(dock(layout).keys, in: layout.size)
+            .transition(.opacity)
+    }
+
+    /// Full screen's dock, computed pure (`PhoneDock`): the trackpad at the bottom, the picture above it and
+    /// the icons, the key row and the keyboard toggle over it. Its only inputs are the room and the screen's
+    /// size, so `PhoneDock` carries the layout math and the check runs it without the view.
+    private func dock(_ layout: PhonePortraitLayout) -> PhoneDock { PhoneDock(room: room, size: layout.size) }
 
     /// Row 1: the landscape bar's five, in its order, widened to share the row with the key row's
     /// whitespace between them (Noah). Aa's ruler unfolds over the row; the other four fade and take
@@ -674,7 +766,7 @@ struct PortraitStreamScreen: View {
         WindowStrip(client: client, width: metrics.thumbWidth, height: metrics.thumbHeight,
                     radius: metrics.thumbRadius, spacing: metrics.thumbSpacing,
                     pad: metrics.thumbPad, fade: metrics.thumbFade, badge: metrics.badge,
-                    menuFor: $windowMenu)
+                    menuFor: $windowMenu, onPick: onPickApp)
             .tourTarget(.strip, inset: WindowStrip.tourBand(pad: metrics.thumbPad))
     }
 
@@ -707,11 +799,12 @@ struct PortraitStreamScreen: View {
                  latched: latched,
                  onModifiersConsumed: { latched = [] },
                  verticalSpan: verticalSpan,
-                 sendGesture: { client.sendGesture($0, fingers: $1) })
+                 sendGesture: { client.sendGesture($0, fingers: $1) },
+                 railShown: scrollRailOn, railFactor: CGFloat(scrollRailSpeed) / 100)
             .tourTarget(.trackpad)
     }
 
-    private var drawer: some View { AppDrawer(client: client, drawerOpen: $drawerOpen) }
+    private var drawer: some View { AppDrawer(client: client, drawerOpen: $drawerOpen, onPick: onPickApp) }
 
     /// The drawer's dim: a tap on it closes the drawer instead of clicking the Mac.
     private var dim: some View {
@@ -977,7 +1070,7 @@ private enum Key {
 /// across the screen at 48 pt tall, ≈49 pt wide at 710 pt — or, in the compact halves where twelve
 /// 44 pt caps do not fit across 472 pt, six and then six, 72 pt wide at 500 pt. On a phone
 /// (`.phone`): escape, tab and the four modifiers, six caps across the row; with Arrow Keys on
-/// (Settings › This iPhone › Keys, off unless turned on; PhoneKeyRow, #287) the four arrows after shift
+/// (Settings › This iPhone › Keys, on unless turned off; PhoneKeyRow, #287) the four arrows after shift
 /// too, in one row that scrolls sideways as the thumbnails above it do: as many caps as fit whole at
 /// 44 pt or wider (six, five at 320 pt) and over half of the next across the row, the cut cap fading out
 /// at the edge to say there is more, and a swipe brings the arrows in beside shift (`PhoneKeyStrip`).
@@ -1008,31 +1101,57 @@ private struct KeyRow: View {
     /// long press shows a cap large (the phone's caps at the accessibility text sizes), so that long press
     /// stays a look, a tap at its release as before, and never a key held down and repeating on the Mac.
     private var capsHold: Bool { !(keys == .phone && dynamicTypeSize.isAccessibilitySize) }
-    /// Arrow Keys (Settings › This iPhone › Keys; PhoneKeyRow.arrowKeysKey): off unless turned on. On, a
+    /// Arrow Keys (Settings › This iPhone › Keys; PhoneKeyRow.arrowKeysKey): on unless turned off. On, a
     /// phone's row adds the four arrows and scrolls; an iPad's rows (`.full`) have them either way.
     @AppStorage(PhoneKeyRow.arrowKeysKey) private var arrowKeys = PhoneKeyRow.arrowKeysDefault
+    @AppStorage(PhoneKeyRow.developerKeysKey) private var developerKeys = PhoneKeyRow.developerKeysDefault
 
-    private static let all: [Key] = [
+    /// The six caps that name a key.
+    private static let named: [Key] = [
         .press("esc", HIDKey.escape, "Escape"),
         .press("tab", HIDKey.tab, "Tab"),
         .modifier("ctrl", .control, "Control"),
         .modifier("opt", .option, "Option"),
         .modifier("cmd", .command, "Command"),
         .modifier("shift", .shift, "Shift"),
+    ]
+    /// The four arrows (Arrow Keys).
+    private static let arrows: [Key] = [
         .arrow("chevron.left", HIDKey.leftArrow, "Left arrow"),
         .arrow("chevron.down", HIDKey.downArrow, "Down arrow"),
         .arrow("chevron.up", HIDKey.upArrow, "Up arrow"),
         .arrow("chevron.right", HIDKey.rightArrow, "Right arrow"),
-        .keyboard,
-        .spotlight,
     ]
+    /// The developer cluster: the punctuation and navigation keys a developer reaches for that the
+    /// software keyboard does not offer. Each pair's tap sends the base key, and a latched shift the
+    /// shifted one, as a Mac keyboard does.
+    private static let developer: [Key] = [
+        .press("` ~", 0x35, "Backtick"),
+        .press("\\ |", 0x31, "Backslash"),
+        .press("[ {", 0x2F, "Left bracket"),
+        .press("] }", 0x30, "Right bracket"),
+        .press("; :", 0x33, "Semicolon"),
+        .press("' \"", 0x34, "Quote"),
+        .press("/", 0x38, "Slash"),
+        .press("= +", 0x2E, "Equals"),
+        .press("- _", 0x2D, "Minus"),
+        .press("home", HIDKey.home, "Home"),
+        .press("end", HIDKey.end, "End"),
+        .press("pgup", HIDKey.pageUp, "Page Up"),
+        .press("pgdn", HIDKey.pageDown, "Page Down"),
+        .press("del", HIDKey.forwardDelete, "Forward Delete"),
+    ]
+    /// The halves' full row: the six, the arrows, the keyboard and Spotlight.
+    private static let all: [Key] = named + arrows + [.keyboard, .spotlight]
 
     private var shown: [Key] {
         switch keys {
-        // The six that name a key, and with Arrow Keys on the four arrows after them: never Keyboard or
-        // Spotlight, which a phone has elsewhere.
-        case .phone: return Array(Self.all.prefix(PhoneKeyRow.capCount(arrowKeys: arrowKeys)))
-        case .full: return showSpotlight ? Self.all : Self.all.filter { if case .spotlight = $0 { return false } else { return true } }
+        // The six that name a key, the arrows with Arrow Keys on, and the developer cluster with
+        // Developer Keys on: never Keyboard or Spotlight, which a phone has elsewhere.
+        case .phone:
+            return Self.named + (arrowKeys ? Self.arrows : []) + (developerKeys ? Self.developer : [])
+        case .full:
+            return showSpotlight ? Self.all : Self.all.filter { if case .spotlight = $0 { return false } else { return true } }
         }
     }
 
@@ -1046,8 +1165,8 @@ private struct KeyRow: View {
 
     var body: some View {
         Group {
-            if keys == .phone && PhoneKeyRow.scrolls(arrowKeys: arrowKeys) {
-                PhoneKeyStrip(count: shown.count, gap: metrics.keyGap, height: metrics.capHeight) { index in
+            if keys == .phone && (arrowKeys || developerKeys) {
+                PhoneKeyStrip(count: shown.count, gap: metrics.keyGap, height: metrics.capHeight, hasArrows: arrowKeys) { index in
                     key(shown[index])
                 }
             } else {
@@ -1240,13 +1359,16 @@ private struct KeyboardToggleFrame: View {
 /// at the leading edge, never halfway. Its room is the row's 44 pt as before, so nothing else on the screen
 /// moves (PhonePortraitLayout's `keys`). A cap goes down only once the scroll view has let the touch be a
 /// press, so a swipe that starts on esc or an arrow should scroll and send nothing; a quick tap is still
-/// one press (HeldCap's `activated`). VoiceOver: every cap's action "Show the arrow keys" scrolls to them
-/// and moves VoiceOver to the left arrow, and at the end "Show the modifier keys" goes back to esc (#293's
-/// action, PhoneKeyRow.Copy). DEBUG: `-SillKeyScroll end` starts scrolled to the arrows.
+/// one press (HeldCap's `activated`). VoiceOver: every cap's action scrolls to the arrows where they exist
+/// and moves VoiceOver to the left arrow, or to the developer cluster where they do not, and at the end
+/// "Show the modifier keys" goes back to esc (#293's action, PhoneKeyRow.Copy). DEBUG: `-SillKeyScroll end`
+/// starts scrolled to the arrows.
 private struct PhoneKeyStrip<Cap: View>: View {
     let count: Int
     let gap: CGFloat
     let height: CGFloat
+    /// Whether the row holds the four arrows (Arrow Keys); off, the action scrolls to the developer cluster.
+    let hasArrows: Bool
     @ViewBuilder let cap: (Int) -> Cap
 
     /// How far the row has scrolled from its start: 0 at rest.
@@ -1268,9 +1390,11 @@ private struct PhoneKeyStrip<Cap: View>: View {
                             cap(index)
                                 .frame(width: strip.capWidth, height: height)
                                 .accessibilityFocused($focus, equals: index)
-                                .accessibilityAction(named: Text(PhoneKeyRow.Copy.scrollAction(atEnd: atEnd))) {
-                                    // From the end back to the start, else on to the end, where the arrows are.
-                                    proxy.scrollTo(atEnd ? 0 : count - 1, anchor: atEnd ? UnitPoint.leading : UnitPoint.trailing)
+                                .accessibilityAction(named: Text(PhoneKeyRow.Copy.scrollAction(hasArrows: hasArrows, atEnd: atEnd))) {
+                                    // From the end back to the start, else on to the arrows where they exist (the
+                                    // right arrow at the row's trailing edge), or the developer cluster where they do not.
+                                    proxy.scrollTo(atEnd ? 0 : PhoneKeyRow.scrollTarget(hasArrows: hasArrows, count: count),
+                                                   anchor: atEnd ? UnitPoint.leading : UnitPoint.trailing)
                                     focus = min(count - 1, PhoneKeyRow.voiceOverFocus(atEnd: atEnd))
                                 }
                                 .id(index)
@@ -1286,7 +1410,7 @@ private struct PhoneKeyStrip<Cap: View>: View {
                 #if DEBUG
                 .onAppear {
                     guard UserDefaults.standard.string(forKey: "SillKeyScroll") == "end" else { return }
-                    DispatchQueue.main.async { proxy.scrollTo(count - 1, anchor: .trailing) }
+                    DispatchQueue.main.async { proxy.scrollTo(PhoneKeyRow.lastArrow, anchor: .trailing) }
                 }
                 #endif
             }

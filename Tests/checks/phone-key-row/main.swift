@@ -4,7 +4,7 @@
 // swiftc (run.sh).
 //
 // What it checks:
-//   K1 the switch: `Sill.arrowKeys`, off by default (new behaviour is off unless turned on), offered on an
+//   K1 the switch: `Sill.arrowKeys`, on by default (new behaviour is on unless turned off), offered on an
 //      iPhone (the phone's arrangement, the iPhone Duo's cover among them) and never on an iPad;
 //   K2 the caps: off, the six that name a key, PhonePortraitLayout's six, the row as it was (no scrolling);
 //      on, the four arrows after shift, ten in a row that scrolls;
@@ -21,7 +21,8 @@
 //      end the leading alone, both between, half a point the threshold either way), over the cut cap's
 //      part and the gap before it, at most half the row; the end;
 //   K6 VoiceOver's action on every cap (#293's words): "Show the arrow keys" short of the end, which
-//      takes VoiceOver to the left arrow, "Show the modifier keys" at the end, back to esc;
+//      takes VoiceOver to the left arrow, "Show the modifier keys" at the end, back to esc; without
+//      the arrows (Developer Keys on alone), "Show the developer keys" instead;
 //   K7 the words of Settings › This iPhone › Keys;
 //   K8 20,000 random rows (width, gap, count, how far scrolled) against K3–K6's invariants, and the
 //      degenerate rows (none wide enough for one 44 pt cap, a row of no width).
@@ -57,7 +58,9 @@ struct Rng {
 // MARK: K1 the switch
 
 eq(R.arrowKeysKey, "Sill.arrowKeys", "K1 the switch's key, this device's own (-Sill.arrowKeys 1 for one run)")
-eq(R.arrowKeysDefault, false, "K1 Arrow Keys is off unless turned on")
+eq(R.arrowKeysDefault, true, "K1 Arrow Keys is on unless turned off")
+eq(R.developerKeysKey, "Sill.developerKeys", "K1 the developer cluster's key, this device's own")
+eq(R.developerKeysDefault, true, "K1 Developer Keys is on unless turned off")
 eq(R.offered(phoneArrangement: true), true, "K1 offered on an iPhone (the phone's arrangement upright, the Duo's cover too)")
 eq(R.offered(phoneArrangement: false), false, "K1 never offered on an iPad, whose key rows have the arrows")
 
@@ -68,11 +71,12 @@ eq(R.named, 6, "K2 esc, tab, ctrl, opt, cmd and shift")
 eq(R.arrows, 4, "K2 ← ↓ ↑ →")
 eq(R.capCount(arrowKeys: false), 6, "K2 off: the six, as the row was")
 eq(R.capCount(arrowKeys: true), 10, "K2 on: the six and the four arrows")
-eq(R.capCount(arrowKeys: R.arrowKeysDefault), PhonePortraitLayout.capCount, "K2 by default the row PhonePortraitLayout lays out")
+eq(R.capCount(arrowKeys: R.arrowKeysDefault), 10, "K2 by default the six and the four arrows")
 eq(R.firstArrow, 6, "K2 the arrows start right after shift (the seventh cap)")
+eq(R.lastArrow, 9, "K2 the arrows end at the right arrow, the ninth cap (VoiceOver's scroll target)")
 eq(R.scrolls(arrowKeys: false), false, "K2 off: the row does not scroll (six equal caps)")
 eq(R.scrolls(arrowKeys: true), true, "K2 on: the row scrolls")
-eq(R.scrolls(arrowKeys: R.arrowKeysDefault), false, "K2 by default nothing scrolls")
+eq(R.scrolls(arrowKeys: R.arrowKeysDefault), true, "K2 by default the row scrolls")
 
 // MARK: K3 the row that scrolls, on PhonePortraitLayout's row
 
@@ -206,15 +210,27 @@ for width: CGFloat in [320, 402, 440] {
 
 // MARK: K6 VoiceOver's action
 
-eq(R.Copy.scrollAction(atEnd: false), "Show the arrow keys", "K6 short of the end, every cap's action brings the arrows")
-eq(R.Copy.scrollAction(atEnd: true), "Show the modifier keys", "K6 at the end, it takes the row back")
+eq(R.Copy.scrollAction(hasArrows: true, atEnd: false), "Show the arrow keys", "K6 short of the end, every cap's action brings the arrows")
+eq(R.Copy.scrollAction(hasArrows: true, atEnd: true), "Show the modifier keys", "K6 at the end, it takes the row back")
+eq(R.Copy.scrollAction(hasArrows: false, atEnd: false), "Show the developer keys", "K6 without arrows, the action brings the developer cluster")
+eq(R.Copy.scrollAction(hasArrows: false, atEnd: true), "Show the modifier keys", "K6 without arrows, at the end it still takes the row back")
 eq(R.Copy.showArrows, "Show the arrow keys", "K6 #293's words")
 eq(R.Copy.showModifiers, "Show the modifier keys", "K6 #293's words")
+eq(R.Copy.showDeveloper, "Show the developer keys", "K6 the developer cluster's words")
 eq(R.voiceOverFocus(atEnd: false), R.firstArrow, "K6 after bringing the arrows, VoiceOver is on the left arrow")
 eq(R.voiceOverFocus(atEnd: true), 0, "K6 after taking the row back, VoiceOver is on esc")
+eq(R.scrollTarget(hasArrows: true, count: 10), R.lastArrow, "K6 the action scrolls to the right arrow where the arrows exist")
+eq(R.scrollTarget(hasArrows: false, count: 20), 19, "K6 without arrows, the action scrolls to the row's end (the developer cluster)")
 let focusRow = Strip(rowWidth: 374, gap: 8, count: 10)
 check("K6 the left arrow is whole in view at the end, where the action takes VoiceOver",
       focusRow.capStart(R.voiceOverFocus(atEnd: false), scrolled: focusRow.maxScroll) >= 0)
+// The developer cluster follows the arrows, so the action scrolls to the right arrow, not the row's end:
+// there the arrows stay whole in view, where at the row's end they would have gone past the leading edge.
+let devRow = Strip(rowWidth: 374, gap: 8, count: 24)
+let arrowScroll = devRow.capStart(R.lastArrow, scrolled: 0) + devRow.capWidth - devRow.rowWidth
+check("K6 with the developer cluster, the action's scroll keeps the arrows whole in view",
+      devRow.capStart(R.firstArrow, scrolled: arrowScroll) >= -1e-9
+        && devRow.capStart(R.lastArrow, scrolled: arrowScroll) + devRow.capWidth <= devRow.rowWidth + 1e-9)
 
 // MARK: K7 the words
 
@@ -251,8 +267,11 @@ for _ in 0..<20_000 {
     if s.fadesLeading(scrolled: at) != (at > 0.5) { violated("the leading fade not exactly while scrolled", where_) }
     if s.fadesTrailing(scrolled: at) != (at < s.maxScroll - 0.5) { violated("the trailing fade not exactly while short of the end", where_) }
     if s.atEnd(scrolled: at) == s.fadesTrailing(scrolled: at) { violated("the end not exactly where the trailing edge clears", where_) }
-    if R.Copy.scrollAction(atEnd: s.atEnd(scrolled: at)) != (s.atEnd(scrolled: at) ? "Show the modifier keys" : "Show the arrow keys") {
+    if R.Copy.scrollAction(hasArrows: true, atEnd: s.atEnd(scrolled: at)) != (s.atEnd(scrolled: at) ? "Show the modifier keys" : "Show the arrow keys") {
         violated("VoiceOver's words", where_)
+    }
+    if R.Copy.scrollAction(hasArrows: false, atEnd: s.atEnd(scrolled: at)) != (s.atEnd(scrolled: at) ? "Show the modifier keys" : "Show the developer keys") {
+        violated("VoiceOver's words without the arrows", where_)
     }
     if s.maxScroll > 1 && at > 0.5 && at < s.maxScroll - 0.5 { scrolledCount += 1 }
     if s.atEnd(scrolled: at) { endCount += 1 }
